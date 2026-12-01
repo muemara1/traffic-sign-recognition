@@ -11,3 +11,4 @@ onnxscript
 jupyter
 ultralytics      # YOLO traffic sign detector (training only)
 onnxslim         # used by ultralytics when exporting to ONNX
+ollama           # local LLM client (auxiliary-sign notebook, part 9)

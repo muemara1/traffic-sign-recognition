@@ -12,8 +12,9 @@ Training a good classifier is the easy part. Car makers care about **size, speed
 |---|---|---|
 | [1. Classification](#1-classification-which-sign-is-it) | GTSRB, 43 classes, 39k images | **98.6%** test accuracy, INT8 model **3.6× smaller**, **0.21 ms** per image on 1 CPU thread |
 | [2. Detection (YOLO)](#2-detection-where-are-the-signs-yolo) | GTSDB, 900 road photos | **99.2%** of signs found and correctly named, **95.7%** recall on tiny signs (< 24 px), runs with ONNX Runtime only |
+| [3. Auxiliary signs + local LLM](#3-auxiliary-signs--a-local-llm-experiment) | Synset Signset Germany (rendered) + real photos | **97.6%** on unseen rendered scenes, **13 / 14** held-out real photos, the LLM can't change the decision |
 
-📓 [`traffic_signs.ipynb`](traffic_signs.ipynb) · [`traffic_sign_detector.ipynb`](traffic_sign_detector.ipynb) · 📦 [`deploy/`](deploy/)
+📓 [`traffic_signs.ipynb`](traffic_signs.ipynb) · [`traffic_sign_detector.ipynb`](traffic_sign_detector.ipynb) · [`synset_aux_signs.ipynb`](synset_aux_signs.ipynb) · 📦 [`deploy/`](deploy/)
 
 ## 1. Classification: which sign is it?
 
@@ -62,6 +63,36 @@ road photo ──► YOLO11n "where are the signs?" ──► crop (+10% border)
 | End to end: found **and** correctly named | **358 / 361 (99.2%)**, 0 wrong names |
 | Speed on a laptop CPU (1 · 4 threads) | 93 ms · 42 ms per frame (11 · 24 FPS) |
 
+## 3. Auxiliary signs + a local LLM (experiment)
+
+Auxiliary signs (*Zusatzzeichen*) change what the main sign means. "Car-sharing vehicles **frei**" under a no-stopping sign is an **exception**, while "car-sharing" **without** "frei" under a blue "P" **reserves** the space. This experiment trains the same small CNN on **Synset Signset Germany** (rendered images), tests it on real photos, and then lets a local LLM explain the result to a driver.
+
+📓 [`synset_aux_signs.ipynb`](synset_aux_signs.ipynb)
+
+### What I did
+
+- **4 classes:** car-sharing *frei*, multi-occupancy *frei*, *bei Nässe* (when wet), and car-sharing **without** "frei". The dataset doesn't contain the last one, so I created it from the dataset's sign masks.
+- **Leak-free split by scene:** every scene is rendered twice (Cycles and Ogre), and both renders always land on the same side of the split.
+- **48×48 input** instead of 32×32, because the signs differ by small text. Same CNN as part 1 (288k parameters), still no flips.
+- **Synthetic-to-real gap:** trained on rendered images only, the model recognised just ~2 of 7 real no-frei signs. Three seeds and an ensemble didn't help (bias, not variance). Adding a few real photos **for every class** (18 photos) fixed it, without letting the model learn the shortcut "looks like a real photo = no frei".
+- **Controlled context test:** hiding everything above the sign (e.g. the blue "P") didn't change the predictions, so the model reads the sign itself.
+- **CNN + local LLM (llama3.2 via Ollama), in three steps:**
+  1. The LLM gets the official meaning in the prompt: it still reasoned wrong.
+  2. Code decides, the LLM only rephrases: it reversed a correct decision while rephrasing it.
+  3. **Final design:** the decision comes from tested rule functions and is shown **word for word**. The LLM only adds a closing line, and a guard throws that line away if it contains numbers or rule words. A wrong LLM sentence can't reach the driver.
+
+```
+photo ──► crop ──► CNN "which auxiliary sign?" ──► rule code "what does it mean for this driver?" ──► fixed sentence (+ LLM closing line, guarded)
+```
+
+| Test | Result |
+|---|---|
+| Unseen rendered scenes (800 images) | **97.6%** (Cycles 97.5%, Ogre 97.8%) |
+| Held-out real photos (6 *when wet*, 8 car-sharing *no frei*) | **13 / 14** correct |
+| Hiding the sign above (blue "P") | no-frei recall unchanged (100%) |
+
+Real photos of these signs are rare (none at all for multi-occupancy, which has never been used on public roads), so the real-photo numbers are a sanity check, not a final accuracy. The CNN doesn't read the main sign yet; it's passed in by hand.
+
 ## Limits & next steps
 
 - The classifier scored 100% on the found signs, but GTSRB and GTSDB come from the same research group, so the photos look alike. Expect lower accuracy on another country's signs or cameras.
@@ -97,6 +128,9 @@ jupyter notebook
 |---|---|---|
 | `traffic_signs.ipynb` | downloaded automatically by `torchvision.datasets.GTSRB` | `data/gtsrb/` |
 | `traffic_sign_detector.ipynb` | [GTSDB](https://benchmark.ini.rub.de/gtsdb_dataset.html), `FullIJCNN2013.zip` | `data/gtsdb/FullIJCNN2013/` |
+| `synset_aux_signs.ipynb` | [Synset Signset Germany](https://radar.kit.edu/radar/en/dataset/dcc1znjxu7apx8rn) (classes 178–180); real photos are not included | `data/synset/`, real photos in `data/real_photos/` |
+
+Part 9 of `synset_aux_signs.ipynb` needs [Ollama](https://ollama.com) running locally with `ollama pull llama3.2`.
 
 > **AMD GPU note:** on ROCm under Windows, MIOpen may fail to compile its BatchNorm kernel.
 > The notebooks set `torch.backends.cudnn.enabled = False` to use PyTorch's built-in kernels instead.
@@ -106,7 +140,8 @@ jupyter notebook
 
 ## Credits
 
-- **Datasets:** [GTSRB](https://benchmark.ini.rub.de/gtsrb_dataset.html) and [GTSDB](https://benchmark.ini.rub.de/gtsdb_dataset.html), Ruhr-Universität Bochum.
+- **Datasets:** [GTSRB](https://benchmark.ini.rub.de/gtsrb_dataset.html) and [GTSDB](https://benchmark.ini.rub.de/gtsdb_dataset.html), Ruhr-Universität Bochum; [Synset Signset Germany](https://arxiv.org/abs/2512.05936) (Fraunhofer).
+- **Real auxiliary-sign photos:** Wikimedia Commons (CC BY / CC BY-SA) and Mapillary (CC BY-SA 4.0).
 - **YOLO11:** [Ultralytics](https://github.com/ultralytics/ultralytics) (AGPL-3.0).
 
 ---
